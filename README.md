@@ -1,0 +1,17 @@
+# BNB Arène
+
+Simulateur de trading façon jeu, branché sur le **vrai prix du BNB** (Binance, en direct), avec de l'argent fictif.
+
+- Parties de 1 h, 4 h ou 24 h, capital de 100 $, 1 000 $ ou 10 000 $.
+- Ordres au marché, limite et stop-loss, avec frais réels (0,1 %) et glissement.
+- Les ordres s'exécutent même appli fermée : au retour, l'appli rejoue les bougies d'une minute manquées.
+- Fin de partie : ton résultat face à « acheter et garder », badges, historique.
+
+Données publiques Binance, aucune clé ni compte. Tout reste sur le téléphone.
+
+## Compiler
+
+Chaque push sur `main` compile l'APK (onglet Actions › artefact `BnbArene-apk`).
+Pour une version : Releases › Draft a new release › tag `vX.Y.Z`, l'APK est joint automatiquement.
+
+Signature : mêmes secrets que Muzik Universe (`MUZIK_KEYSTORE_B64`, `MUZIK_KEYSTORE_PASSWORD`, `MUZIK_KEY_ALIAS`, `MUZIK_KEY_PASSWORD`).

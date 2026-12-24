@@ -1,0 +1,57 @@
+name: Compiler l'APK
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Clé de signature
+        env:
+          KEYSTORE_B64: ${{ secrets.MUZIK_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/cle.jks"
+            echo "MUZIK_KEYSTORE=$RUNNER_TEMP/cle.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Compiler
+        env:
+          MUZIK_KEYSTORE_PASSWORD: ${{ secrets.MUZIK_KEYSTORE_PASSWORD }}
+          MUZIK_KEY_ALIAS: ${{ secrets.MUZIK_KEY_ALIAS }}
+          MUZIK_KEY_PASSWORD: ${{ secrets.MUZIK_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk BnbArene.apk
+          if [ -n "$MUZIK_KEYSTORE" ]; then echo "APK signé avec ta clé"; else echo "::warning::Secrets absents : APK signé avec une clé de debug jetable"; fi
+          cp BnbArene.apk "BnbArene-${{ github.event.release.tag_name || 'dev' }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BnbArene-apk
+          path: BnbArene.apk
+
+      - name: Joindre l'APK à la version publiée
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: BnbArene-${{ github.event.release.tag_name }}.apk
