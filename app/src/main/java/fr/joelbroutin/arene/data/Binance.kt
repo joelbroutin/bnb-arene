@@ -21,6 +21,8 @@ data class Bougie(val t: Long, val o: Double, val h: Double, val l: Double, val 
 /** Meilleur prix acheteur (bid), meilleur prix vendeur (ask) et dernier échange. */
 data class Cotation(val bid: Double, val ask: Double, val dernier: Double, val t: Long)
 
+fun dureeIntervalleLong(i: String): Long = if (i == "1d") 86_400_000L else dureeIntervalle(i)
+
 fun dureeIntervalle(i: String): Long = when (i) {
     "1m" -> 60_000L
     "5m" -> 300_000L
@@ -85,6 +87,23 @@ object Binance {
             if (lot.isEmpty()) break
             out += lot
             curseur = lot.last().t + 60_000
+            if (lot.size < 1000) break
+        }
+        return out
+    }
+
+    /** Historique complet depuis une date, par paquets de 1 000 bougies. */
+    suspend fun historique(intervalle: String, depuis: Long, progression: (Int) -> Unit = {}): List<Bougie> {
+        val out = mutableListOf<Bougie>()
+        var curseur = depuis
+        val maintenant = System.currentTimeMillis()
+        val pas = dureeIntervalleLong(intervalle)
+        while (curseur < maintenant) {
+            val lot = bougies(intervalle, 1000, curseur)
+            if (lot.isEmpty()) break
+            out += lot.filter { it.t + pas <= maintenant } // bougies clôturées seulement
+            curseur = lot.last().t + pas
+            progression(out.size)
             if (lot.size < 1000) break
         }
         return out

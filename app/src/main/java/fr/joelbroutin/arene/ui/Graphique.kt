@@ -35,6 +35,7 @@ fun Graphique(
     ordres: List<Ordre>,
     transactions: List<Transaction>,
     modifier: Modifier = Modifier,
+    sigmaHeure: Double? = null,
 ) {
     val peinture = remember { android.graphics.Paint().apply { isAntiAlias = true } }
     Canvas(modifier) {
@@ -52,6 +53,10 @@ fun Graphique(
         (ordres.map { it.prix } + listOf(prixMoyen)).filter { it > 0 && abs(it / ref - 1) < 0.06 }.forEach {
             lo = min(lo, it); hi = max(hi, it)
         }
+        // Zone normale : là où le prix reste 2 fois sur 3 dans l'heure qui vient
+        val zone = if (sigmaHeure != null && sigmaHeure > 0 && prixActuel != null)
+            Pair(prixActuel * (1 - sigmaHeure), prixActuel * (1 + sigmaHeure)) else null
+        zone?.let { lo = min(lo, it.first); hi = max(hi, it.second) }
         val marge = (hi - lo).coerceAtLeast(ref * 0.001) * 0.08
         lo -= marge; hi += marge
         val axe = 54.dp.toPx()
@@ -68,6 +73,12 @@ fun Graphique(
             val yy = y(v)
             drawLine(C.trait, Offset(0f, yy), Offset(W, yy), 1f)
             nat.drawText(prix(v), W + 6.dp.toPx(), yy + 4.dp.toPx(), peinture)
+        }
+
+        zone?.let { (bas, haut) ->
+            drawRect(C.bleu.copy(alpha = 0.10f), Offset(0f, y(haut)), Size(W, y(bas) - y(haut)))
+            peinture.color = C.bleu.copy(alpha = 0.8f).toArgb()
+            nat.drawText("zone normale (1 h)", W - 110.dp.toPx(), y(haut) + 12.dp.toPx(), peinture)
         }
 
         // Bougies

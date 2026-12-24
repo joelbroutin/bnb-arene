@@ -41,6 +41,7 @@ class Stockage(ctx: Context) {
         put("prixDepart", p.prixDepart); put("usdt", p.usdt); put("bnb", p.bnb); put("coutBnb", p.coutBnb)
         put("fraisTotal", p.fraisTotal); put("sommet", p.sommet); put("chuteMax", p.chuteMax)
         put("verifieJusqu", p.verifieJusqu); put("terminee", p.terminee); put("prixFinal", p.prixFinal)
+        put("robots", JSONObject(p.robots))
         put("ordres", JSONArray().apply {
             p.ordres.forEach {
                 put(JSONObject().put("id", it.id).put("type", it.type.name).put("prix", it.prix)
@@ -65,6 +66,7 @@ class Stockage(ctx: Context) {
             fraisTotal = o.getDouble("fraisTotal"), sommet = o.getDouble("sommet"), chuteMax = o.getDouble("chuteMax"),
             verifieJusqu = o.getLong("verifieJusqu"), terminee = o.getBoolean("terminee"),
             prixFinal = o.getDouble("prixFinal"),
+            robots = carte(o.optJSONObject("robots")),
             ordres = (0 until ord.length()).map {
                 val x = ord.getJSONObject(it)
                 Ordre(x.getLong("id"), TypeOrdre.valueOf(x.getString("type")), x.getDouble("prix"),
@@ -82,11 +84,31 @@ class Stockage(ctx: Context) {
         put("id", r.id); put("debut", r.debut); put("fin", r.fin); put("capital", r.capital)
         put("valeur", r.valeur); put("garde", r.garde); put("trades", r.trades); put("frais", r.frais)
         put("chuteMax", r.chuteMax); put("prixDepart", r.prixDepart); put("prixFinal", r.prixFinal)
+        put("robots", JSONObject(r.robots))
     }
 
     private fun resumeDe(o: JSONObject) = Resume(
         o.getLong("id"), o.getLong("debut"), o.getLong("fin"), o.getDouble("capital"), o.getDouble("valeur"),
         o.getDouble("garde"), o.getInt("trades"), o.getDouble("frais"), o.getDouble("chuteMax"),
-        o.getDouble("prixDepart"), o.getDouble("prixFinal"),
+        o.getDouble("prixDepart"), o.getDouble("prixFinal"), carte(o.optJSONObject("robots")),
     )
+
+    private fun carte(o: JSONObject?): Map<String, Double> =
+        o?.keys()?.asSequence()?.associateWith { o.getDouble(it) } ?: emptyMap()
+
+    /** Réglages des robots trouvés par le Labo (clé de stratégie → paramètres). */
+    var reglagesRobots: Map<String, Map<String, Double>>
+        get() = runCatching {
+            val o = JSONObject(sp.getString("reglages_robots", "{}") ?: "{}")
+            o.keys().asSequence().associateWith { carte(o.getJSONObject(it)) }
+        }.getOrDefault(emptyMap())
+        set(v) {
+            val o = JSONObject()
+            v.forEach { (k, p) -> o.put(k, JSONObject(p)) }
+            sp.edit().putString("reglages_robots", o.toString()).apply()
+        }
+
+    var dateReglagesRobots: Long
+        get() = sp.getLong("date_reglages_robots", 0L)
+        set(v) = sp.edit().putLong("date_reglages_robots", v).apply()
 }

@@ -48,6 +48,8 @@ data class Partie(
     val verifieJusqu: Long,
     val terminee: Boolean = false,
     val prixFinal: Double = 0.0,
+    /** Valeur finale de chaque robot adversaire (clé de stratégie → dollars). */
+    val robots: Map<String, Double> = emptyMap(),
 ) {
     fun valeur(prix: Double) = usdt + bnb * prix
 
@@ -179,8 +181,12 @@ data class Resume(
     val chuteMax: Double,
     val prixDepart: Double,
     val prixFinal: Double,
+    val robots: Map<String, Double> = emptyMap(),
 ) {
     val resultat get() = valeur / capital - 1
+
+    /** Ta place face aux 4 robots (1 = premier), ou null si les robots n'ont pas pu être calculés. */
+    val rang: Int? get() = if (robots.isEmpty()) null else 1 + robots.values.count { it > valeur }
     val resultatMarche get() = garde / capital - 1
     val gagne get() = valeur > capital
     val batLeMarche get() = valeur > garde
@@ -195,12 +201,13 @@ data class Resume(
             if (trades > 0 && frais > abs(valeur - capital)) add("🧾 Mangé par les frais")
             if (trades > 0 && chuteMax > -0.03) add("🛡️ Chute contenue")
             if (resultat > 0.05) add("🚀 Plus de 5 %")
+            if (rang == 1 && trades > 0) add("🤖 A battu les robots")
         }
 
     companion object {
         fun de(p: Partie) = Resume(
             p.id, p.debut, p.fin, p.capital, p.valeur(p.prixFinal), p.garde(p.prixFinal),
-            p.transactions.size, p.fraisTotal, p.chuteMax, p.prixDepart, p.prixFinal,
+            p.transactions.size, p.fraisTotal, p.chuteMax, p.prixDepart, p.prixFinal, p.robots,
         )
     }
 }

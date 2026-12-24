@@ -6,13 +6,18 @@ import androidx.lifecycle.viewModelScope
 import fr.joelbroutin.arene.data.Binance
 import fr.joelbroutin.arene.data.Bougie
 import fr.joelbroutin.arene.data.Cotation
+import fr.joelbroutin.arene.data.Labo
 import fr.joelbroutin.arene.data.Moteur
+import fr.joelbroutin.arene.data.RapportLabo
+import fr.joelbroutin.arene.data.Robot
+import fr.joelbroutin.arene.data.Robots
 import fr.joelbroutin.arene.data.ORDRE_MIN
 import fr.joelbroutin.arene.data.Partie
 import fr.joelbroutin.arene.data.Resume
 import fr.joelbroutin.arene.data.Stockage
 import fr.joelbroutin.arene.data.TypeOrdre
 import fr.joelbroutin.arene.data.dureeIntervalle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +28,13 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+
+sealed interface EtatLabo {
+    data object Vide : EtatLabo
+    data class EnCours(val message: String) : EtatLabo
+    data class Pret(val rapport: RapportLabo) : EtatLabo
+    data class Erreur(val message: String) : EtatLabo
+}
 
 data class Marche(
     val cotation: Cotation? = null,
@@ -50,6 +62,22 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
 
     val capitalChoisi = MutableStateFlow(stock.capitalChoisi)
     val dureeChoisie = MutableStateFlow(stock.dureeChoisie)
+
+    private val _robots = MutableStateFlow<List<Robot>>(emptyList())
+    val robots: StateFlow<List<Robot>> = _robots
+    private val _reglages = MutableStateFlow(stock.reglagesRobots)
+    val reglagesRobots: StateFlow<Map<String, Map<String, Double>>> = _reglages
+    val dateReglages = MutableStateFlow(stock.dateReglagesRobots)
+    private var bougiesRobots: List<Bougie> = emptyList()
+    private var robotsPartieId = 0L
+    private var dernierRobots = 0L
+    private var dernierCalculRobots = 0L
+    private var dernierEssaiFinaux = 0L
+
+    private val _labo = MutableStateFlow<EtatLabo>(EtatLabo.Vide)
+    val labo: StateFlow<EtatLabo> = _labo
+    val choixLabo = MutableStateFlow(0)
+    private var laboJob: Job? = null
 
     private val derniere = AtomicReference<Cotation?>(null)
     private val flux = Binance.Flux(
@@ -84,6 +112,20 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
                 val p = _partie.value
                 if (p != null && !p.terminee && t >= p.fin && !_marche.value.enDirect && t - dernierRattrapage > 15_000) launch { rattraper() }
                 if (t - derniereSauvegarde > 30_000) sauver()
+                if (p != null && !p.terminee) {
+                    if (t - dernierRobots > 60_000 || robotsPartieId != p.id) {
+                        dernierRobots = t
+                        launch { majRobots() }
+                    }
+                    if (t - dernierCalculRobots > 2_000) {
+                        dernierCalculRobots = t
+                        recalculerRobots()
+                    }
+                }
+                if (p != null && p.terminee && p.robots.isEmpty() && t - dernierEssaiFinaux > 30_000) {
+                    dernierEssaiFinaux = t
+                    launch { robotsFinaux(p) }
+                }
             }
         }
     }
@@ -192,6 +234,74 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ───────────── Robots adversaires ─────────────
+
+    private fun reglages(): Map<String, Map<String, Double>> = Robots.PARAMS_DEFAUT + _reglages.value
+
+    private suspend fun majRobots() {
+        val p = _partie.value ?: return
+        if (p.terminee) return
+        runCatching {
+            Binance.bougies(Robots.INTERVALLE, 1000, debut = p.debut - Robots.HISTORIQUE * Robots.MS)
+        }.getOrNull()?.let {
+            bougiesRobots = it
+            robotsPartieId = p.id
+            recalculerRobots()
+        }
+    }
+
+    private fun recalculerRobots() {
+        val p = _partie.value ?: return
+        if (p.terminee || robotsPartieId != p.id) return
+        _robots.value = Robots.calculer(bougiesRobots, p.debut, p.capital, _marche.value.cotation?.dernier, reglages())
+    }
+
+    private suspend fun robotsFinaux(p: Partie) {
+        val b = runCatching {
+            Binance.bougies(Robots.INTERVALLE, 1000, debut = p.debut - Robots.HISTORIQUE * Robots.MS, fin = p.fin)
+        }.getOrNull() ?: return
+        val r = Robots.calculer(b, p.debut, p.capital, p.prixFinal, reglages())
+        if (r.isEmpty()) return
+        val m = r.associate { it.cle to it.valeur }
+        _partie.value?.let { if (it.id == p.id) _partie.value = it.copy(robots = m) }
+        val h = _historique.value.map { if (it.id == p.id) it.copy(robots = m) else it }
+        _historique.value = h
+        stock.sauverHistorique(h)
+        sauver()
+    }
+
+    // ───────────── Labo ─────────────
+
+    fun choisirLabo(i: Int) { choixLabo.value = i }
+
+    fun lancerLabo() {
+        if (laboJob?.isActive == true) return
+        val (intervalle, _, depuis) = LABO_OPTIONS[choixLabo.value]
+        val debut = if (depuis < 0) System.currentTimeMillis() + depuis else depuis
+        laboJob = viewModelScope.launch {
+            try {
+                _labo.value = EtatLabo.EnCours("Téléchargement de l'historique…")
+                val b = Binance.historique(intervalle, debut) { n -> _labo.value = EtatLabo.EnCours("Téléchargement : $n bougies") }
+                val r = Labo.analyser(b, intervalle) { _labo.value = EtatLabo.EnCours(it) }
+                _labo.value = EtatLabo.Pret(r)
+                if (intervalle == Robots.INTERVALLE) {
+                    val cles = Robots.DEFS.map { it.first }
+                    val reg = r.resultats.filter { it.strategie.cle in cles }.associate { it.strategie.cle to it.params }
+                    _reglages.value = reg
+                    stock.reglagesRobots = reg
+                    val maintenant = System.currentTimeMillis()
+                    dateReglages.value = maintenant
+                    stock.dateReglagesRobots = maintenant
+                    recalculerRobots()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _labo.value = EtatLabo.Erreur(e.message ?: "Erreur inconnue")
+            }
+        }
+    }
+
     // ───────────── Actions ─────────────
 
     fun choisirCapital(i: Int) { capitalChoisi.value = i; stock.capitalChoisi = i }
@@ -202,6 +312,8 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
         val capital = CAPITAUX[capitalChoisi.value]
         val dureeMs = DUREES_H[dureeChoisie.value] * 3_600_000L
         val p = Moteur.nouvelle(capital, dureeMs, c, System.currentTimeMillis())
+        _robots.value = emptyList()
+        robotsPartieId = 0L
         _partie.value = p
         sauver()
         FinPartieReceiver.programmer(getApplication(), p.fin)
@@ -257,6 +369,8 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
         stock.sauverHistorique(h)
         sauver()
         FinPartieReceiver.annuler(getApplication())
+        dernierEssaiFinaux = System.currentTimeMillis()
+        viewModelScope.launch { robotsFinaux(t) }
     }
 
     fun fermerResultat() {
@@ -267,5 +381,12 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         val CAPITAUX = listOf(100.0, 1_000.0, 10_000.0)
         val DUREES_H = listOf(1, 4, 24)
+
+        /** Intervalle, libellé, début (négatif = durée avant maintenant, positif = date fixe). */
+        val LABO_OPTIONS = listOf(
+            Triple("15m", "15 min · 6 semaines", -42L * 86_400_000L),
+            Triple("1h", "1 h · 6 mois", -182L * 86_400_000L),
+            Triple("1d", "1 jour · depuis 2018", 1_514_764_800_000L),
+        )
     }
 }

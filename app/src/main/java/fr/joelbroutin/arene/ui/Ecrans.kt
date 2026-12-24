@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +79,8 @@ import fr.joelbroutin.arene.data.FRAIS
 import fr.joelbroutin.arene.data.GLISSEMENT
 import fr.joelbroutin.arene.data.Partie
 import fr.joelbroutin.arene.data.Resume
+import fr.joelbroutin.arene.data.Robots
+import kotlin.math.sqrt
 import fr.joelbroutin.arene.data.TypeOrdre
 import fr.joelbroutin.arene.data.dureeIntervalle
 import kotlinx.coroutines.launch
@@ -112,7 +115,9 @@ fun Racine(vm: AreneViewModel) {
                 )
                 NavigationBarItem(onglet == 0, { onglet = 0 }, { Icon(Icons.Filled.CandlestickChart, null) },
                     label = { Text("Partie") }, colors = couleurs)
-                NavigationBarItem(onglet == 1, { onglet = 1 }, { Icon(Icons.Filled.History, null) },
+                NavigationBarItem(onglet == 1, { onglet = 1 }, { Icon(Icons.Filled.Science, null) },
+                    label = { Text("Labo") }, colors = couleurs)
+                NavigationBarItem(onglet == 2, { onglet = 2 }, { Icon(Icons.Filled.History, null) },
                     label = { Text("Historique") }, colors = couleurs)
             }
         },
@@ -120,7 +125,8 @@ fun Racine(vm: AreneViewModel) {
         Box(Modifier.padding(pad).fillMaxSize()) {
             val p = partie
             when {
-                onglet == 1 -> EcranHistorique(vm)
+                onglet == 1 -> EcranLabo(vm)
+                onglet == 2 -> EcranHistorique(vm)
                 p == null -> EcranAccueil(vm)
                 p.terminee -> EcranResultat(vm, p)
                 else -> EcranPartie(vm, p)
@@ -130,7 +136,7 @@ fun Racine(vm: AreneViewModel) {
 }
 
 @Composable
-private fun Carte(modifier: Modifier = Modifier, contenu: @Composable () -> Unit) {
+internal fun Carte(modifier: Modifier = Modifier, contenu: @Composable () -> Unit) {
     Column(
         modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.carte).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -138,10 +144,10 @@ private fun Carte(modifier: Modifier = Modifier, contenu: @Composable () -> Unit
 }
 
 @Composable
-private fun Etiquette(texte: String) = Text(texte, color = C.doux, fontSize = 13.sp)
+internal fun Etiquette(texte: String) = Text(texte, color = C.doux, fontSize = 13.sp)
 
 @Composable
-private fun Choix(options: List<String>, choisi: Int, surChoix: (Int) -> Unit) {
+internal fun Choix(options: List<String>, choisi: Int, surChoix: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(C.carte2).padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -303,6 +309,9 @@ fun EcranPartie(vm: AreneViewModel, p: Partie) {
             Text("Frais payés : ${usd(p.fraisTotal)}", color = C.doux, fontSize = 12.sp)
         }
 
+        val robots by vm.robots.collectAsStateWithLifecycle()
+        if (robots.isNotEmpty()) Classement(valeur, p.capital, robots.associate { it.cle to it.valeur }, "Toi contre les robots")
+
         Carte {
             Choix(listOf("1 min", "5 min", "15 min", "1 h"), listOf("1m", "5m", "15m", "1h").indexOf(intervalle)) {
                 vm.changerIntervalle(listOf("1m", "5m", "15m", "1h")[it])
@@ -311,6 +320,7 @@ fun EcranPartie(vm: AreneViewModel, p: Partie) {
                 bougies = bougies, msBougie = dureeIntervalle(intervalle), prixActuel = m.cotation?.dernier,
                 prixMoyen = p.prixMoyen, ordres = p.ordres, transactions = p.transactions,
                 modifier = Modifier.fillMaxWidth().height(280.dp).padding(top = 8.dp),
+                sigmaHeure = m.volatilite24h?.let { it / sqrt(24.0) },
             )
         }
 
@@ -381,6 +391,30 @@ fun EcranPartie(vm: AreneViewModel, p: Partie) {
             confirmButton = { TextButton({ confirmerFin = false; vm.terminerMaintenant() }) { Text("Terminer", color = C.or) } },
             dismissButton = { TextButton({ confirmerFin = false }) { Text("Continuer", color = C.doux) } },
         )
+    }
+}
+
+@Composable
+private fun Classement(valeurJoueur: Double, capital: Double, robots: Map<String, Double>, titre: String) {
+    val lignes = (robots.map { (cle, v) ->
+        val d = Robots.DEFS.firstOrNull { it.first == cle }
+        Triple("${d?.third ?: "🤖"}  ${d?.second ?: cle}", v, false)
+    } + Triple("🧑  Toi", valeurJoueur, true)).sortedByDescending { it.second }
+    Carte {
+        Etiquette(titre)
+        lignes.forEachIndexed { i, (nom, v, toi) ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                    .background(if (toi) C.or.copy(alpha = 0.12f) else Color.Transparent)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("${i + 1}", color = C.doux, fontSize = 14.sp, modifier = Modifier.width(22.dp))
+                Text(nom, color = if (toi) C.or else C.texte, fontSize = 15.sp,
+                    fontWeight = if (toi) FontWeight.Bold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                Text(pct(v / capital - 1), color = couleur(v - capital), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
     }
 }
 
@@ -465,6 +499,17 @@ private fun FeuilleOrdre(vm: AreneViewModel, p: Partie, m: Marche, achat: Boolea
                     color = C.doux, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
                 )
             }
+            val sigmaH = m.volatilite24h?.let { it / sqrt(24.0) }
+            if (type == 2 && c != null && sigmaH != null) {
+                val heures = ((p.fin - System.currentTimeMillis()) / 3_600_000.0).coerceIn(1.0, 24.0)
+                Pastille("🧠 Stop intelligent : 1,5 × l'agitation prévue", plein = true) {
+                    prixTexte = String.format(Locale.US, "%.2f", c.bid * (1 - 1.5 * sigmaH * sqrt(heures)))
+                }
+                if (prixSaisi != null && prixSaisi > c.bid * (1 - sigmaH)) Text(
+                    "⚠️ Stop très serré : le prix bouge normalement de ±${String.format(Locale.FRANCE, "%.2f", sigmaH * 100)} % en une heure, il risque de sauter sur du simple bruit.",
+                    color = C.or, fontSize = 12.sp,
+                )
+            }
             if (prixExec != null && prixExec > 0 && quantite > 0) {
                 val recu = if (achat) quantite / prixExec * (1 - FRAIS) else quantite * prixExec * (1 - FRAIS)
                 val frais = if (achat) quantite * FRAIS else quantite * prixExec * FRAIS
@@ -472,6 +517,15 @@ private fun FeuilleOrdre(vm: AreneViewModel, p: Partie, m: Marche, achat: Boolea
                     Text("Tu recevras ≈ " + if (achat) bnb(recu) else usd(recu), color = C.texte, fontSize = 15.sp)
                     Text("Frais ≈ ${usd(frais)}" + if (type == 0) " · prix d'exécution ≈ ${prix(prixExec)}" else "",
                         color = C.doux, fontSize = 12.sp)
+                    if (achat) {
+                        // Pour être rentable, il faut revendre assez haut pour payer les frais d'achat ET de vente
+                        val seuil = prixExec / (1 - FRAIS) / (1 - FRAIS) / (1 - GLISSEMENT)
+                        Text("Rentable seulement si tu revends au-dessus de ${prix(seuil)} (${pct(seuil / prixExec - 1)})",
+                            color = C.or, fontSize = 12.sp)
+                    } else if (p.bnb > 0) {
+                        val res = recu - quantite * p.prixMoyen
+                        Text("Résultat de cette vente ≈ ${usdSigne(res)} (frais compris)", color = couleur(res), fontSize = 12.sp)
+                    }
                     if (type == 2 && p.bnb > 0) {
                         val perte = prixExec / p.prixMoyen - 1
                         Text("Si le stop se déclenche : ${pct(perte)} par rapport à ton prix moyen", color = couleur(perte), fontSize = 12.sp)
@@ -550,6 +604,8 @@ fun EcranResultat(vm: AreneViewModel, p: Partie) {
             Ligne("Pire chute en cours de partie", pct(r.chuteMax), if (r.chuteMax < -0.05) C.rouge else C.texte)
             Ligne("Durée", duree(r.fin - r.debut))
         }
+        if (r.robots.isNotEmpty()) Classement(r.valeur, r.capital, r.robots, "Classement final")
+        else Text("Calcul du classement des robots…", color = C.doux, fontSize = 13.sp)
         if (r.badges.isNotEmpty()) FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth(),
@@ -568,7 +624,7 @@ fun EcranResultat(vm: AreneViewModel, p: Partie) {
 }
 
 @Composable
-private fun Ligne(titre: String, valeur: String, coul: Color = C.texte) {
+internal fun Ligne(titre: String, valeur: String, coul: Color = C.texte) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Text(titre, color = C.doux, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Text(valeur, color = coul, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -612,6 +668,7 @@ fun EcranHistorique(vm: AreneViewModel) {
                         Text(pct(r.resultat), color = couleur(r.resultat), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         if (r.trades > 0) Text(if (r.batLeMarche) "marché battu" else "battu par le marché",
                             color = if (r.batLeMarche) C.or else C.doux, fontSize = 12.sp)
+                        r.rang?.let { Text(if (it == 1) "1er face aux robots" else "${it}e face aux robots", color = C.doux, fontSize = 12.sp) }
                     }
                 }
             }
@@ -620,7 +677,7 @@ fun EcranHistorique(vm: AreneViewModel) {
 }
 
 @Composable
-private fun Stat(titre: String, valeur: String, modifier: Modifier = Modifier) {
+internal fun Stat(titre: String, valeur: String, modifier: Modifier = Modifier) {
     Column(modifier.clip(RoundedCornerShape(12.dp)).background(C.carte).padding(12.dp)) {
         Text(titre, color = C.doux, fontSize = 12.sp)
         Text(valeur, color = C.texte, fontSize = 17.sp, fontWeight = FontWeight.Bold)
