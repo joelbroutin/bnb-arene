@@ -45,9 +45,12 @@ jobs:
           cp BnbArene.apk "BnbArene-${{ github.event.release.tag_name || 'dev' }}.apk"
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'release'
+        continue-on-error: true
         with:
           name: BnbArene-apk
           path: BnbArene.apk
+          retention-days: 2
 
       - name: Joindre l'APK à la version publiée
         if: github.event_name == 'release'
