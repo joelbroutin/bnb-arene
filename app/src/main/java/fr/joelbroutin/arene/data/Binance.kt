@@ -64,8 +64,8 @@ object Binance {
         throw erreur ?: IOException("Réseau indisponible")
     }
 
-    suspend fun bougies(intervalle: String, limite: Int = 120, debut: Long? = null, fin: Long? = null): List<Bougie> {
-        val q = StringBuilder("/api/v3/klines?symbol=$SYMBOLE&interval=$intervalle&limit=$limite")
+    suspend fun bougies(intervalle: String, limite: Int = 120, debut: Long? = null, fin: Long? = null, symbole: String = SYMBOLE): List<Bougie> {
+        val q = StringBuilder("/api/v3/klines?symbol=$symbole&interval=$intervalle&limit=$limite")
         if (debut != null) q.append("&startTime=").append(debut)
         if (fin != null) q.append("&endTime=").append(fin)
         val arr = JSONArray(get(q.toString()))
@@ -93,13 +93,13 @@ object Binance {
     }
 
     /** Historique complet depuis une date, par paquets de 1 000 bougies. */
-    suspend fun historique(intervalle: String, depuis: Long, progression: (Int) -> Unit = {}): List<Bougie> {
+    suspend fun historique(intervalle: String, depuis: Long, symbole: String = SYMBOLE, progression: (Int) -> Unit = {}): List<Bougie> {
         val out = mutableListOf<Bougie>()
         var curseur = depuis
         val maintenant = System.currentTimeMillis()
         val pas = dureeIntervalleLong(intervalle)
         while (curseur < maintenant) {
-            val lot = bougies(intervalle, 1000, curseur)
+            val lot = bougies(intervalle, 1000, curseur, symbole = symbole)
             if (lot.isEmpty()) break
             out += lot.filter { it.t + pas <= maintenant } // bougies clôturées seulement
             curseur = lot.last().t + pas

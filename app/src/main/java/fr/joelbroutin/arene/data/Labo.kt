@@ -485,7 +485,10 @@ object Robots {
      * Rejoue chaque robot depuis le début de la partie sur les bougies de 15 min.
      * [dernierPrix] remplace la clôture de la dernière bougie (prix en direct ou prix final).
      */
-    fun calculer(bougies: List<Bougie>, debut: Long, capital: Double, dernierPrix: Double?, params: Map<String, Params>): List<Robot> {
+    /** Le robot du joueur : sa règle de l'Atelier, qui joue en direct dans ses parties. */
+    const val MA_REGLE = "ma_regle"
+
+    fun calculer(bougies: List<Bougie>, debut: Long, capital: Double, dernierPrix: Double?, params: Map<String, Params>, regle: Regle? = null): List<Robot> {
         if (bougies.size < 3) return emptyList()
         val c = DoubleArray(bougies.size) { bougies[it].c }
         if (dernierPrix != null) c[c.size - 1] = dernierPrix
@@ -505,6 +508,14 @@ object Robots {
                 prec = pos[i]
             }
             Robot(cle, nom, emoji, cap, trades)
-        }
+        } + listOfNotNull(regle?.let { rg ->
+            val pos = Atelier.positions(c, rg)
+            val rets = Atelier.rejouer(c, pos, a, b)
+            var cap = capital
+            rets.forEach { cap *= 1 + it }
+            var trades = 0
+            for (i in a until b) if (pos[i] > 0 && (i == 0 || pos[i - 1] == 0.0)) trades++
+            Robot(MA_REGLE, "Ta règle", "🧪", cap, trades)
+        })
     }
 }

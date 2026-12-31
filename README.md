@@ -6,6 +6,8 @@ Simulateur de trading façon jeu, branché sur le **vrai prix du BNB** (Binance,
 - Ordres au marché, limite et stop-loss, avec frais réels (0,1 %) et glissement.
 - Les ordres s'exécutent même appli fermée : au retour, l'appli rejoue les bougies d'une minute manquées.
 - Fin de partie : ton résultat face à « acheter et garder », badges, historique.
+- **Labo** : les stratégies classiques réglées sur le passé, jugées sur l'inconnu et confrontées au hasard.
+- **Atelier** (1.2) : construis ta propre règle (tendance, croisement, momentum, RSI, calme, stop suiveur, taille selon l'agitation) et passe-la aux six épreuves : hors échantillon, hasard, autres cryptos (BTC, ETH, SOL, XRP), réglages voisins, frais doublés, année par année. Score de robustesse sur 100, puis ta règle peut jouer en direct contre les robots dans tes parties.
 
 Données publiques Binance, aucune clé ni compte. Tout reste sur le téléphone.
 

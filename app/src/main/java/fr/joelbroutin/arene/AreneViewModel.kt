@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import fr.joelbroutin.arene.data.Binance
 import fr.joelbroutin.arene.data.Bougie
 import fr.joelbroutin.arene.data.Cotation
+import fr.joelbroutin.arene.data.Atelier
 import fr.joelbroutin.arene.data.Labo
+import fr.joelbroutin.arene.data.RapportAtelier
+import fr.joelbroutin.arene.data.Regle
 import fr.joelbroutin.arene.data.Moteur
 import fr.joelbroutin.arene.data.RapportLabo
 import fr.joelbroutin.arene.data.Robot
@@ -28,6 +31,13 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+
+sealed interface EtatAtelier {
+    data object Vide : EtatAtelier
+    data class EnCours(val message: String) : EtatAtelier
+    data class Pret(val rapport: RapportAtelier) : EtatAtelier
+    data class Erreur(val message: String) : EtatAtelier
+}
 
 sealed interface EtatLabo {
     data object Vide : EtatLabo
@@ -73,6 +83,16 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     private var dernierRobots = 0L
     private var dernierCalculRobots = 0L
     private var dernierEssaiFinaux = 0L
+
+    // Atelier : la règle du joueur
+    val regle = MutableStateFlow(stock.regle)
+    val regleEnJeu = MutableStateFlow(stock.regleEnJeu)
+    val choixAtelier = MutableStateFlow(1)
+    private val _atelier = MutableStateFlow<EtatAtelier>(EtatAtelier.Vide)
+    val atelier: StateFlow<EtatAtelier> = _atelier
+    private var atelierJob: Job? = null
+    /** Garde l'historique téléchargé (par intervalle) pour retester vite une règle modifiée. */
+    private val cacheAtelier = mutableMapOf<String, Map<String, List<Bougie>>>()
 
     private val _labo = MutableStateFlow<EtatLabo>(EtatLabo.Vide)
     val labo: StateFlow<EtatLabo> = _labo
@@ -237,6 +257,7 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     // ───────────── Robots adversaires ─────────────
 
     private fun reglages(): Map<String, Map<String, Double>> = Robots.PARAMS_DEFAUT + _reglages.value
+    private fun regleJouee(): Regle? = if (regleEnJeu.value) regle.value else null
 
     private suspend fun majRobots() {
         val p = _partie.value ?: return
@@ -253,14 +274,14 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     private fun recalculerRobots() {
         val p = _partie.value ?: return
         if (p.terminee || robotsPartieId != p.id) return
-        _robots.value = Robots.calculer(bougiesRobots, p.debut, p.capital, _marche.value.cotation?.dernier, reglages())
+        _robots.value = Robots.calculer(bougiesRobots, p.debut, p.capital, _marche.value.cotation?.dernier, reglages(), regleJouee())
     }
 
     private suspend fun robotsFinaux(p: Partie) {
         val b = runCatching {
             Binance.bougies(Robots.INTERVALLE, 1000, debut = p.debut - Robots.HISTORIQUE * Robots.MS, fin = p.fin)
         }.getOrNull() ?: return
-        val r = Robots.calculer(b, p.debut, p.capital, p.prixFinal, reglages())
+        val r = Robots.calculer(b, p.debut, p.capital, p.prixFinal, reglages(), regleJouee())
         if (r.isEmpty()) return
         val m = r.associate { it.cle to it.valeur }
         _partie.value?.let { if (it.id == p.id) _partie.value = it.copy(robots = m) }
@@ -298,6 +319,52 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 _labo.value = EtatLabo.Erreur(e.message ?: "Erreur inconnue")
+            }
+        }
+    }
+
+    // ───────────── Atelier ─────────────
+
+    fun modifierRegle(r: Regle) {
+        regle.value = r
+        stock.regle = r
+        if (_atelier.value is EtatAtelier.Pret) _atelier.value = EtatAtelier.Vide
+        if (regleEnJeu.value) recalculerRobots()
+    }
+
+    fun choisirAtelier(i: Int) { choixAtelier.value = i; if (_atelier.value is EtatAtelier.Pret) _atelier.value = EtatAtelier.Vide }
+
+    fun mettreEnJeu(oui: Boolean) {
+        regleEnJeu.value = oui
+        stock.regleEnJeu = oui
+        recalculerRobots()
+    }
+
+    fun testerRegle() {
+        if (atelierJob?.isActive == true) return
+        val (intervalle, _, depuis) = ATELIER_OPTIONS[choixAtelier.value]
+        val unite = UNITES.getValue(intervalle)
+        val debut = if (depuis < 0) System.currentTimeMillis() + depuis else depuis
+        val r = regle.value
+        atelierJob = viewModelScope.launch {
+            try {
+                val donnees = cacheAtelier[intervalle] ?: run {
+                    val m = linkedMapOf<String, List<Bougie>>()
+                    for (s in listOf(Atelier.PRINCIPAL) + Atelier.AUTRES) {
+                        val nom = s.removeSuffix("USDT")
+                        _atelier.value = EtatAtelier.EnCours("Historique $nom…")
+                        val b = runCatching {
+                            Binance.historique(intervalle, debut, s) { n -> _atelier.value = EtatAtelier.EnCours("Historique $nom : $n bougies") }
+                        }
+                        if (s == Atelier.PRINCIPAL) m[s] = b.getOrThrow() else b.getOrNull()?.let { m[s] = it }
+                    }
+                    m.also { cacheAtelier[intervalle] = it }
+                }
+                _atelier.value = EtatAtelier.Pret(Atelier.analyser(donnees, intervalle, unite, r) { _atelier.value = EtatAtelier.EnCours(it) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _atelier.value = EtatAtelier.Erreur(e.message ?: "Erreur inconnue")
             }
         }
     }
@@ -381,6 +448,14 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         val CAPITAUX = listOf(100.0, 1_000.0, 10_000.0)
         val DUREES_H = listOf(1, 4, 24)
+
+        /** Atelier : intervalle, libellé, début. */
+        val ATELIER_OPTIONS = listOf(
+            Triple("1h", "1 h · 1 an", -365L * 86_400_000L),
+            Triple("4h", "4 h · depuis 2020", 1_577_836_800_000L),
+            Triple("1d", "1 jour · depuis 2018", 1_514_764_800_000L),
+        )
+        val UNITES = mapOf("15m" to "bougies de 15 min", "1h" to "heures", "4h" to "bougies de 4 h", "1d" to "jours")
 
         /** Intervalle, libellé, début (négatif = durée avant maintenant, positif = date fixe). */
         val LABO_OPTIONS = listOf(

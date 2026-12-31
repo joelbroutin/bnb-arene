@@ -111,4 +111,12 @@ class Stockage(ctx: Context) {
     var dateReglagesRobots: Long
         get() = sp.getLong("date_reglages_robots", 0L)
         set(v) = sp.edit().putLong("date_reglages_robots", v).apply()
+
+    /** La règle construite dans l'Atelier, et si elle joue dans les parties. */
+    var regle: Regle
+        get() = Regle.de(sp.getString("regle", null)) ?: Regle()
+        set(v) { sp.edit().putString("regle", v.json()).apply() }
+    var regleEnJeu: Boolean
+        get() = sp.getBoolean("regle_en_jeu", false)
+        set(v) { sp.edit().putBoolean("regle_en_jeu", v).apply() }
 }

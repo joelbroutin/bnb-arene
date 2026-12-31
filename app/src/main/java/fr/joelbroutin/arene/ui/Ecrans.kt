@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
@@ -117,6 +118,8 @@ fun Racine(vm: AreneViewModel) {
                     label = { Text("Partie") }, colors = couleurs)
                 NavigationBarItem(onglet == 1, { onglet = 1 }, { Icon(Icons.Filled.Science, null) },
                     label = { Text("Labo") }, colors = couleurs)
+                NavigationBarItem(onglet == 3, { onglet = 3 }, { Icon(Icons.Filled.Build, null) },
+                    label = { Text("Atelier") }, colors = couleurs)
                 NavigationBarItem(onglet == 2, { onglet = 2 }, { Icon(Icons.Filled.History, null) },
                     label = { Text("Historique") }, colors = couleurs)
             }
@@ -127,6 +130,7 @@ fun Racine(vm: AreneViewModel) {
             when {
                 onglet == 1 -> EcranLabo(vm)
                 onglet == 2 -> EcranHistorique(vm)
+                onglet == 3 -> EcranAtelier(vm)
                 p == null -> EcranAccueil(vm)
                 p.terminee -> EcranResultat(vm, p)
                 else -> EcranPartie(vm, p)
@@ -398,7 +402,8 @@ fun EcranPartie(vm: AreneViewModel, p: Partie) {
 private fun Classement(valeurJoueur: Double, capital: Double, robots: Map<String, Double>, titre: String) {
     val lignes = (robots.map { (cle, v) ->
         val d = Robots.DEFS.firstOrNull { it.first == cle }
-        Triple("${d?.third ?: "🤖"}  ${d?.second ?: cle}", v, false)
+        val nom = if (cle == Robots.MA_REGLE) "🧪  Ta règle" else "${d?.third ?: "🤖"}  ${d?.second ?: cle}"
+        Triple(nom, v, false)
     } + Triple("🧑  Toi", valeurJoueur, true)).sortedByDescending { it.second }
     Carte {
         Etiquette(titre)
