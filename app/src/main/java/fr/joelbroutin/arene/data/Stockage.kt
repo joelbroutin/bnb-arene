@@ -119,4 +119,22 @@ class Stockage(ctx: Context) {
     var regleEnJeu: Boolean
         get() = sp.getBoolean("regle_en_jeu", false)
         set(v) { sp.edit().putBoolean("regle_en_jeu", v).apply() }
+
+    // Alertes de la règle (appli fermée)
+    var alerteActive: Boolean
+        get() = sp.getBoolean("alerte_active", false)
+        set(v) { sp.edit().putBoolean("alerte_active", v).apply() }
+    var alerteIntervalle: String
+        get() = sp.getString("alerte_intervalle", "4h") ?: "4h"
+        set(v) { sp.edit().putString("alerte_intervalle", v).apply() }
+    /** -1 = pas encore vérifié, 0 = dehors, 1 = investi. */
+    var alerteEtat: Int
+        get() = sp.getInt("alerte_etat", -1)
+        set(v) { sp.edit().putInt("alerte_etat", v).apply() }
+    var alerteMaj: Long
+        get() = sp.getLong("alerte_maj", 0L)
+        set(v) { sp.edit().putLong("alerte_maj", v).apply() }
+    var alertePrix: Double
+        get() = sp.getString("alerte_prix", "0")?.toDoubleOrNull() ?: 0.0
+        set(v) { sp.edit().putString("alerte_prix", v.toString()).apply() }
 }

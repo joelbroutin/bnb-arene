@@ -328,11 +328,33 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
     fun modifierRegle(r: Regle) {
         regle.value = r
         stock.regle = r
+        if (stock.alerteActive) { stock.alerteEtat = -1; majAvis() } // nouvelle règle : on repart sans fausse alerte
         if (_atelier.value is EtatAtelier.Pret) _atelier.value = EtatAtelier.Vide
         if (regleEnJeu.value) recalculerRobots()
     }
 
     fun choisirAtelier(i: Int) { choixAtelier.value = i; if (_atelier.value is EtatAtelier.Pret) _atelier.value = EtatAtelier.Vide }
+
+    /** Avis de la règle : active, intervalle suivi, et dernier avis connu (état, heure, prix). */
+    val alerteActive = MutableStateFlow(stock.alerteActive)
+    val alerteIntervalle = MutableStateFlow(stock.alerteIntervalle)
+    val alerteAvis = MutableStateFlow(Triple(stock.alerteEtat, stock.alerteMaj, stock.alertePrix))
+
+    fun majAvis() { alerteAvis.value = Triple(stock.alerteEtat, stock.alerteMaj, stock.alertePrix) }
+
+    fun activerAlerte(oui: Boolean) {
+        alerteActive.value = oui
+        stock.alerteActive = oui
+        if (oui) {
+            stock.alerteIntervalle = ATELIER_OPTIONS[choixAtelier.value].first
+            alerteIntervalle.value = stock.alerteIntervalle
+            stock.alerteEtat = -1 // premier passage : on note l'état sans prévenir
+            AlerteWorker.programmer(getApplication())
+        } else {
+            AlerteWorker.annuler(getApplication())
+        }
+        majAvis()
+    }
 
     fun mettreEnJeu(oui: Boolean) {
         regleEnJeu.value = oui

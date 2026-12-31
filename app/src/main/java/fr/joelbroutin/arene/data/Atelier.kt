@@ -76,6 +76,15 @@ data class ResultatMarche(val symbole: String, val regle: Perf, val garder: Perf
     val protege get() = regle.chuteMax > garder.chuteMax + 0.05
 }
 
+/** Même règle sur plusieurs cryptos à la fois, parts égales, rééquilibrées à chaque bougie. */
+data class Portefeuille(val symboles: List<String>, val debut: Long, val regle: Perf, val garder: Perf, val regleBnb: Perf,
+                        val courbe: List<Double>, val courbeGarder: List<Double>)
+
+/** Réglage glissant : chaque mois, la règle reprend l'échelle de réglage qui a le mieux marché sur l'année écoulée. */
+data class Glissant(val debut: Long, val glissant: Perf, val fixe: Perf, val garder: Perf, val echelles: List<Double>) {
+    val utile get() = glissant.sharpe > fixe.sharpe + 0.1
+}
+
 data class Epreuve(val titre: String, val reussie: Boolean, val points: Int, val max: Int, val detail: String)
 
 data class RapportAtelier(
@@ -100,6 +109,8 @@ data class RapportAtelier(
     val score: Int,
     val courbe: List<Double>,
     val courbeGarder: List<Double>,
+    val portefeuille: Portefeuille?,
+    val glissant: Glissant?,
 ) {
     val verdict get() = when {
         score >= 75 -> "Solide. Elle mérite un long essai en démo, dans tes parties."
@@ -302,7 +313,85 @@ object Atelier {
             r, intervalle, unite, t[CHAUFFE], t[coupure], t[fin], complet, completG, test, testG, entr, p,
             marches, vs, voisinsOk, frais2, annees, epreuves, epreuves.sumOf { it.points },
             Backtest.courbe(retsComplet), Backtest.courbe(rejouer(c, DoubleArray(c.size) { 1.0 }, CHAUFFE, fin, 0.0)),
+            run { progression("Portefeuille de cryptos…"); portefeuille(donnees, r, pa) },
+            run { progression("Réglage glissant…"); glissant(c, t, r, pa) },
         )
+    }
+
+    // ───── Portefeuille : toutes les cryptos à parts égales, sur la période commune ─────
+    fun portefeuille(donnees: Map<String, List<Bougie>>, r: Regle, pa: Double): Portefeuille? {
+        val series = donnees.filterValues { it.size >= CHAUFFE + 200 }
+        if (series.size < 2) return null
+        // instants communs à toutes les cryptos
+        var communs: Set<Long> = series.values.first().map { it.t }.toSet()
+        for (b in series.values) communs = communs intersect b.map { it.t }.toSet()
+        val temps = communs.sorted()
+        if (temps.size < CHAUFFE + 100) return null
+        val n = temps.size
+        val retR = DoubleArray(n - 1)
+        val retG = DoubleArray(n - 1)
+        val retB = DoubleArray(n - 1)
+        for ((sym, b) in series) {
+            val cs = DoubleArray(b.size) { b[it].c }
+            val pos = positions(cs, r) // calculées sur tout l'historique de la crypto : rien du futur
+            val index = HashMap<Long, Int>(b.size * 2).apply { b.forEachIndexed { i, x -> put(x.t, i) } }
+            var prec = 0.0
+            for (k in 0 until n - 1) {
+                val i = index.getValue(temps[k])
+                val j = index.getValue(temps[k + 1])
+                val mouvement = cs[j] / cs[i] - 1
+                val x = pos[i] * mouvement - COUT_ORDRE * abs(pos[i] - prec)
+                prec = pos[i]
+                retR[k] += x / series.size
+                retG[k] += mouvement / series.size
+                if (sym == PRINCIPAL) retB[k] = x
+            }
+        }
+        val a = CHAUFFE // laisse aux moyennes le temps de démarrer partout
+        val rR = retR.copyOfRange(a, retR.size)
+        val rG = retG.copyOfRange(a, retG.size)
+        val rB = retB.copyOfRange(a, retB.size)
+        return Portefeuille(series.keys.toList(), temps[a], perf(rR, null, 0, pa), perf(rG, null, 0, pa), perf(rB, null, 0, pa),
+            Backtest.courbe(rR), Backtest.courbe(rG))
+    }
+
+    // ───── Réglage glissant ─────
+    private val ECHELLES = listOf(0.5, 0.7, 1.0, 1.4, 2.0)
+
+    private fun echelle(r: Regle, f: Double): Regle {
+        fun v(x: Int, mini: Int) = if (x == 0) 0 else max(mini, (x * f).roundToInt())
+        val court = v(r.court, 1)
+        return r.copy(tendance = v(r.tendance, 2), court = court, long = if (r.long == 0) 0 else max(v(r.long, 3), court + 1),
+            momentum = v(r.momentum, 2), stop = v(r.stop, 1))
+    }
+
+    fun glissant(c: DoubleArray, t: LongArray, r: Regle, pa: Double): Glissant? {
+        val mois = max(1, (pa / 12).roundToInt())
+        val fenetre = 12 * mois
+        val debut = CHAUFFE + fenetre
+        if (c.size < debut + 3 * mois) return null
+        val variantes = ECHELLES.map { positions(c, echelle(r, it)) }
+        val retsVar = variantes.map { rejouer(c, it, 0, c.size - 1) } // rendement de chaque bougie, sans frais de changement entre variantes
+        val pos = DoubleArray(c.size)
+        val choisies = mutableListOf<Double>()
+        var k = debut
+        while (k < c.size - 1) {
+            val finBloc = minOf(k + mois, c.size - 1)
+            // meilleure échelle sur les 12 derniers mois (que du passé)
+            var meilleure = 2
+            var meilleurSharpe = Double.NEGATIVE_INFINITY
+            for (v in variantes.indices) {
+                val sh = perf(retsVar[v].copyOfRange(k - fenetre, k), null, 0, pa).sharpe
+                if (sh > meilleurSharpe) { meilleurSharpe = sh; meilleure = v }
+            }
+            choisies += ECHELLES[meilleure]
+            for (i in k until finBloc) pos[i] = variantes[meilleure][i]
+            k = finBloc
+        }
+        val fin = c.size - 1
+        val fixe = positions(c, r)
+        return Glissant(t[debut], perf(rejouer(c, pos, debut, fin), pos, debut, pa), perf(rejouer(c, fixe, debut, fin), fixe, debut, pa),
+            garder(c, debut, fin, pa), choisies)
     }
 
     private fun f2(x: Double) = String.format(java.util.Locale.FRANCE, "%.2f", x)

@@ -1,5 +1,9 @@
 package fr.joelbroutin.arene.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +30,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +67,11 @@ fun EcranAtelier(vm: AreneViewModel) {
     val choix by vm.choixAtelier.collectAsStateWithLifecycle()
     val enJeu by vm.regleEnJeu.collectAsStateWithLifecycle()
     val historique by vm.historique.collectAsStateWithLifecycle()
+    val alerte by vm.alerteActive.collectAsStateWithLifecycle()
+    val alerteIntervalle by vm.alerteIntervalle.collectAsStateWithLifecycle()
+    val avis by vm.alerteAvis.collectAsStateWithLifecycle()
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) { vm.majAvis() }
     val intervalle = AreneViewModel.ATELIER_OPTIONS[choix].first
     val unite = AreneViewModel.UNITES.getValue(intervalle)
 
@@ -167,6 +177,31 @@ fun EcranAtelier(vm: AreneViewModel) {
                 Text("Lance une partie : ta règle apparaîtra dans le classement.", color = C.doux, fontSize = 13.sp)
             }
         }
+        Carte {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("🔔 Me prévenir quand ma règle change d'avis", color = C.texte, fontWeight = FontWeight.SemiBold)
+                    Text("Sur le vrai prix du BNB, en ${AreneViewModel.UNITES.getValue(if (alerte) alerteIntervalle else intervalle)}, même appli fermée (vérifié toutes les 15 min environ).",
+                        color = C.doux, fontSize = 13.sp)
+                }
+                Switch(alerte, { oui ->
+                    if (oui && Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    vm.activerAlerte(oui)
+                }, colors = SwitchDefaults.colors(checkedTrackColor = C.or, checkedThumbColor = Color.Black))
+            }
+            if (alerte) {
+                val (etatAvis, quand, prixAvis) = avis
+                Text(
+                    when (etatAvis) {
+                        1 -> "Dernier avis : investi (BNB à ${prix(prixAvis)}, ${jour(quand)})"
+                        0 -> "Dernier avis : en dehors du marché (BNB à ${prix(prixAvis)}, ${jour(quand)})"
+                        else -> "Premier avis en cours : la règle note sa position actuelle sans te prévenir."
+                    },
+                    color = if (etatAvis == 1) C.vert else C.doux, fontSize = 13.sp,
+                )
+                Text("Un avis n'est pas un conseil : suis-le en démo, pas avec ton argent.", color = C.doux, fontSize = 12.sp)
+            }
+        }
         Text("Outil d'étude, pas un conseil en investissement.", color = C.doux, fontSize = 12.sp)
     }
 }
@@ -247,6 +282,42 @@ private fun RapportRegle(r: RapportAtelier) {
                     Text("${f2(m.regle.sharpe)} / ${f2(m.garder.sharpe)}", color = if (m.ameliore) C.vert else C.texte, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Text("chute ${pct0(m.regle.chuteMax)} / ${pct0(m.garder.chuteMax)}", color = if (m.protege) C.vert else C.doux, fontSize = 12.sp)
                 }
+            }
+        }
+
+        // Portefeuille
+        r.portefeuille?.let { pf ->
+            Carte {
+                Etiquette("Plus loin : la même règle sur ${pf.symboles.size} cryptos à parts égales, depuis ${dateA(pf.debut)}")
+                CourbesAtelier(listOf(pf.courbeGarder, pf.courbe), Modifier.fillMaxWidth().height(150.dp))
+                Legende(C.doux, "Garder les ${pf.symboles.size}", pf.garder)
+                Legende(C.or, "Ta règle sur les ${pf.symboles.size}", pf.regle)
+                Text(
+                    if (pf.regle.sharpe > pf.regleBnb.sharpe)
+                        "Répartie sur plusieurs cryptos, ta règle a un meilleur rendement/risque (${f2(pf.regle.sharpe)}) que sur le BNB seul (${f2(pf.regleBnb.sharpe)}) : c'est l'effet de la diversification."
+                    else
+                        "Ici, la diversification n'améliore pas le rendement/risque (${f2(pf.regle.sharpe)} contre ${f2(pf.regleBnb.sharpe)} sur le BNB seul) : les cryptos bougent trop ensemble.",
+                    color = C.texte, fontSize = 13.sp,
+                )
+            }
+        }
+
+        // Réglage glissant
+        r.glissant?.let { g ->
+            Carte {
+                Etiquette("Plus loin : se recaler chaque mois sur l'année écoulée (depuis ${dateA(g.debut)})")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Stat("Recalée", f2(g.glissant.sharpe), Modifier.weight(1f))
+                    Stat("Fixe", f2(g.fixe.sharpe), Modifier.weight(1f))
+                    Stat("Garder", f2(g.garder.sharpe), Modifier.weight(1f))
+                }
+                val changements = g.echelles.zipWithNext().count { (a, b) -> a != b }
+                Text(
+                    (if (g.utile) "Se recaler aide : le marché change de rythme, et la règle suit."
+                    else "Se recaler n'apporte rien de net : le meilleur réglage d'hier n'est pas celui de demain.") +
+                        " Réglage changé $changements fois sur ${g.echelles.size} mois. Rendement/risque, plus c'est haut mieux c'est.",
+                    color = C.texte, fontSize = 13.sp,
+                )
             }
         }
 
