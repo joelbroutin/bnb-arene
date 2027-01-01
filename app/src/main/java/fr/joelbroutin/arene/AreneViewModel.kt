@@ -9,6 +9,7 @@ import fr.joelbroutin.arene.data.Cotation
 import fr.joelbroutin.arene.data.Atelier
 import fr.joelbroutin.arene.data.Labo
 import fr.joelbroutin.arene.data.RapportAtelier
+import fr.joelbroutin.arene.data.Recherche
 import fr.joelbroutin.arene.data.Regle
 import fr.joelbroutin.arene.data.Moteur
 import fr.joelbroutin.arene.data.RapportLabo
@@ -36,6 +37,7 @@ sealed interface EtatAtelier {
     data object Vide : EtatAtelier
     data class EnCours(val message: String) : EtatAtelier
     data class Pret(val rapport: RapportAtelier) : EtatAtelier
+    data class Trouvee(val recherche: Recherche) : EtatAtelier
     data class Erreur(val message: String) : EtatAtelier
 }
 
@@ -329,7 +331,7 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
         regle.value = r
         stock.regle = r
         if (stock.alerteActive) { stock.alerteEtat = -1; majAvis() } // nouvelle règle : on repart sans fausse alerte
-        if (_atelier.value is EtatAtelier.Pret) _atelier.value = EtatAtelier.Vide
+        if (_atelier.value is EtatAtelier.Pret || _atelier.value is EtatAtelier.Trouvee) _atelier.value = EtatAtelier.Vide
         if (regleEnJeu.value) recalculerRobots()
     }
 
@@ -362,26 +364,55 @@ class AreneViewModel(app: Application) : AndroidViewModel(app) {
         recalculerRobots()
     }
 
+    /** Historique des 5 cryptos pour l'intervalle choisi, téléchargé une fois puis gardé en mémoire. */
+    private suspend fun donneesAtelier(intervalle: String, depuis: Long): Map<String, List<Bougie>> =
+        cacheAtelier[intervalle] ?: run {
+            val debut = if (depuis < 0) System.currentTimeMillis() + depuis else depuis
+            val m = linkedMapOf<String, List<Bougie>>()
+            for (s in listOf(Atelier.PRINCIPAL) + Atelier.AUTRES) {
+                val nom = s.removeSuffix("USDT")
+                _atelier.value = EtatAtelier.EnCours("Historique $nom…")
+                val b = runCatching {
+                    Binance.historique(intervalle, debut, s) { n -> _atelier.value = EtatAtelier.EnCours("Historique $nom : $n bougies") }
+                }
+                if (s == Atelier.PRINCIPAL) m[s] = b.getOrThrow() else b.getOrNull()?.let { m[s] = it }
+            }
+            m.also { cacheAtelier[intervalle] = it }
+        }
+
+    /** L'appli cherche seule la meilleure règle (sur le passé), puis la juge sur l'inconnu. */
+    fun chercherRegle() {
+        if (atelierJob?.isActive == true) return
+        val (intervalle, _, depuis) = ATELIER_OPTIONS[choixAtelier.value]
+        val unite = UNITES.getValue(intervalle)
+        atelierJob = viewModelScope.launch {
+            try {
+                val donnees = donneesAtelier(intervalle, depuis)
+                _atelier.value = EtatAtelier.Trouvee(Atelier.chercher(donnees, intervalle, unite) { _atelier.value = EtatAtelier.EnCours(it) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _atelier.value = EtatAtelier.Erreur(e.message ?: "Erreur inconnue")
+            }
+        }
+    }
+
+    /** Adopte la règle trouvée : elle devient « ma règle », avec son rapport. */
+    fun adopterTrouvee() {
+        val t = (_atelier.value as? EtatAtelier.Trouvee)?.recherche ?: return
+        modifierRegle(t.regle)
+        _atelier.value = EtatAtelier.Pret(t.rapport)
+        message.value = "Règle enregistrée : c'est maintenant ta règle"
+    }
+
     fun testerRegle() {
         if (atelierJob?.isActive == true) return
         val (intervalle, _, depuis) = ATELIER_OPTIONS[choixAtelier.value]
         val unite = UNITES.getValue(intervalle)
-        val debut = if (depuis < 0) System.currentTimeMillis() + depuis else depuis
         val r = regle.value
         atelierJob = viewModelScope.launch {
             try {
-                val donnees = cacheAtelier[intervalle] ?: run {
-                    val m = linkedMapOf<String, List<Bougie>>()
-                    for (s in listOf(Atelier.PRINCIPAL) + Atelier.AUTRES) {
-                        val nom = s.removeSuffix("USDT")
-                        _atelier.value = EtatAtelier.EnCours("Historique $nom…")
-                        val b = runCatching {
-                            Binance.historique(intervalle, debut, s) { n -> _atelier.value = EtatAtelier.EnCours("Historique $nom : $n bougies") }
-                        }
-                        if (s == Atelier.PRINCIPAL) m[s] = b.getOrThrow() else b.getOrNull()?.let { m[s] = it }
-                    }
-                    m.also { cacheAtelier[intervalle] = it }
-                }
+                val donnees = donneesAtelier(intervalle, depuis)
                 _atelier.value = EtatAtelier.Pret(Atelier.analyser(donnees, intervalle, unite, r) { _atelier.value = EtatAtelier.EnCours(it) })
             } catch (e: CancellationException) {
                 throw e

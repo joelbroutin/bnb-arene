@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -48,6 +49,7 @@ import fr.joelbroutin.arene.AreneViewModel
 import fr.joelbroutin.arene.EtatAtelier
 import fr.joelbroutin.arene.data.Perf
 import fr.joelbroutin.arene.data.RapportAtelier
+import fr.joelbroutin.arene.data.Recherche
 import fr.joelbroutin.arene.data.Regle
 import fr.joelbroutin.arene.data.Robots
 import java.text.SimpleDateFormat
@@ -131,6 +133,10 @@ fun EcranAtelier(vm: AreneViewModel) {
             modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = C.or, contentColor = Color.Black),
         ) { Text(if (enCours) "Épreuves en cours…" else "Passer ma règle au crible", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+        OutlinedButton(
+            onClick = vm::chercherRegle, enabled = !enCours,
+            modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp),
+        ) { Text("🔎 Laisser l'appli chercher la meilleure règle", color = C.or, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 
         when (val e = etat) {
             EtatAtelier.Vide -> Carte {
@@ -151,6 +157,7 @@ fun EcranAtelier(vm: AreneViewModel) {
             }
             is EtatAtelier.Erreur -> Text("Test impossible : ${e.message}", color = C.rouge, fontSize = 14.sp)
             is EtatAtelier.Pret -> RapportRegle(e.rapport)
+            is EtatAtelier.Trouvee -> Trouvee(e.recherche, unite, vm::adopterTrouvee)
         }
 
         // ───── En direct ─────
@@ -203,6 +210,35 @@ fun EcranAtelier(vm: AreneViewModel) {
             }
         }
         Text("Outil d'étude, pas un conseil en investissement.", color = C.doux, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun Trouvee(t: Recherche, unite: String, adopter: () -> Unit) {
+    val r = t.regle
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Carte {
+            Etiquette("${t.essais} règles essayées sur le passé (jusqu'à ${dateA(t.finEntrainement)}), sur les 5 cryptos")
+            Text("La meilleure : investi quand ${r.phrases(unite).joinToString(", et ")}." +
+                (if (r.stop > 0) " Stop suiveur à ${r.stop} %." else "") + (if (r.tailleVol) " Taille selon l'agitation." else ""),
+                color = C.texte, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("Sur le passé, elle gagnait en moyenne ${f2(t.scoreEntrainement)} de rendement/risque de plus que « garder ». " +
+                "Chercher parmi des centaines de règles fabrique de la chance : le vrai verdict, c'est le score de robustesse ci-dessous, calculé sur une période qu'elle n'a jamais vue.",
+                color = C.doux, fontSize = 13.sp)
+            Button(
+                onClick = adopter, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = C.or, contentColor = Color.Black),
+            ) { Text("Enregistrer comme ma règle", fontWeight = FontWeight.Bold) }
+            if (t.rapport.score < 50) Text("Score faible : même la meilleure du passé ne tient pas sur l'inconnu. Ça arrive souvent, et c'est une vraie information.",
+                color = C.or, fontSize = 13.sp)
+        }
+        if (t.podium.size > 1) Carte {
+            Etiquette("Les suivantes (gain sur « garder » dans le passé)")
+            t.podium.drop(1).forEach { (rg, o) ->
+                Text("•  ${rg.phrases(unite).joinToString(", ")}${if (rg.stop > 0) ", stop ${rg.stop} %" else ""} : ${f2(o)}", color = C.texte, fontSize = 13.sp)
+            }
+        }
+        RapportRegle(t.rapport)
     }
 }
 

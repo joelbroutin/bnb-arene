@@ -85,6 +85,16 @@ data class Glissant(val debut: Long, val glissant: Perf, val fixe: Perf, val gar
     val utile get() = glissant.sharpe > fixe.sharpe + 0.1
 }
 
+/** Résultat de la recherche automatique : la meilleure règle trouvée sur le passé, puis jugée sur l'inconnu. */
+data class Recherche(
+    val essais: Int,
+    val regle: Regle,
+    val scoreEntrainement: Double,   // gain moyen de rendement/risque sur « garder », période d'entraînement, 5 cryptos
+    val finEntrainement: Long,
+    val podium: List<Pair<Regle, Double>>,
+    val rapport: RapportAtelier,
+)
+
 data class Epreuve(val titre: String, val reussie: Boolean, val points: Int, val max: Int, val detail: String)
 
 data class RapportAtelier(
@@ -316,6 +326,91 @@ object Atelier {
             run { progression("Portefeuille de cryptos…"); portefeuille(donnees, r, pa) },
             run { progression("Réglage glissant…"); glissant(c, t, r, pa) },
         )
+    }
+
+    // ───── Recherche automatique ─────
+    // Piège n°1 du trading : essayer des centaines de règles et garder la plus belle, c'est fabriquer de la chance.
+    // Garde-fous : recherche sur la période d'entraînement seulement (même date de coupure pour toutes les cryptos),
+    // jugée sur les 5 cryptos à la fois, règles courtes (2 conditions au plus) pénalisées par leur nombre de réglages,
+    // préférence aux règles dont les voisins marchent aussi, puis verdict sur la période jamais vue.
+
+    private fun regleAuHasard(rnd: java.util.Random): Regle {
+        fun <T> un(l: List<T>) = l[rnd.nextInt(l.size)]
+        var r = Regle(tendance = 0)
+        val choix = listOf("tendance", "croisement", "momentum", "rsi", "calme").shuffled(rnd).take(1 + rnd.nextInt(2))
+        for (c in choix) r = when (c) {
+            "tendance" -> r.copy(tendance = un(listOf(20, 30, 50, 75, 100, 150, 200, 250)))
+            "croisement" -> { val a = un(listOf(5, 10, 15, 20, 30, 50)); r.copy(court = a, long = un(listOf(50, 75, 100, 150, 200, 250).filter { it > a * 2 })) }
+            "momentum" -> r.copy(momentum = un(listOf(10, 20, 30, 50, 100, 150, 200)))
+            "rsi" -> r.copy(rsiMax = un(listOf(65, 70, 75, 80, 85)))
+            else -> r.copy(calme = true)
+        }
+        if (rnd.nextBoolean()) r = r.copy(stop = un(listOf(5, 8, 10, 15, 20, 25)))
+        if (rnd.nextInt(10) < 3) r = r.copy(tailleVol = true)
+        return r
+    }
+
+    private fun reglages(r: Regle) = listOf(r.tendance > 0, r.court > 0, r.momentum > 0, r.rsiMax > 0, r.calme, r.stop > 0, r.tailleVol).count { it }
+
+    suspend fun chercher(
+        donnees: Map<String, List<Bougie>>,
+        intervalle: String,
+        unite: String,
+        essais: Int = 300,
+        progression: (String) -> Unit = {},
+    ): Recherche = withContext(Dispatchers.Default) {
+        val pa = parAn(intervalle)
+        val bp = donnees.getValue(PRINCIPAL)
+        require(bp.size >= CHAUFFE + 200) { "Pas assez d'historique (${bp.size} bougies)" }
+        val coupureBnb = CHAUFFE + ((bp.size - 1 - CHAUFFE) * 0.7).toInt()
+        val tCoupure = bp[coupureBnb].t
+        // chaque crypto coupée à la même date : rien de la période de test ne sert à chercher
+        class Serie(val c: DoubleArray, val fin: Int, val garder: Double)
+        val series = donnees.values.mapNotNull { b ->
+            val fin = b.indexOfFirst { it.t >= tCoupure }.let { if (it < 0) b.size - 1 else it }
+            if (fin < CHAUFFE + 150) null else {
+                val c = DoubleArray(b.size) { b[it].c }
+                Serie(c, fin, garder(c, CHAUFFE, fin, pa).sharpe)
+            }
+        }
+        fun objectif(r: Regle): Double {
+            var somme = 0.0
+            var achats = 0
+            for (s in series) {
+                val pos = positions(s.c, r)
+                val pf = perf(rejouer(s.c, pos, CHAUFFE, s.fin), pos, CHAUFFE, pa)
+                somme += pf.sharpe - s.garder
+                achats += pf.trades
+            }
+            if (achats < 3 * series.size) return Double.NEGATIVE_INFINITY // trop peu d'achats pour juger
+            return somme / series.size - 0.03 * reglages(r)
+        }
+
+        val rnd = java.util.Random(System.currentTimeMillis())
+        val candidats = LinkedHashSet<Regle>()
+        // les classiques de la recherche, toujours dans la course
+        candidats += listOf(Regle(tendance = 50), Regle(tendance = 100), Regle(tendance = 200), Regle(tendance = 0, court = 20, long = 100),
+            Regle(tendance = 0, court = 50, long = 200), Regle(tendance = 0, momentum = 50), Regle(tendance = 100, stop = 15))
+        while (candidats.size < essais) candidats += regleAuHasard(rnd)
+        val notes = ArrayList<Pair<Regle, Double>>(candidats.size)
+        for ((k, r) in candidats.withIndex()) {
+            if (k % 15 == 0) progression("Recherche : ${k * 100 / candidats.size} % (${candidats.size} règles)")
+            notes += r to objectif(r)
+            if (k % 5 == 0) yield()
+        }
+        // les 10 meilleures : on préfère celles dont les réglages voisins marchent aussi
+        progression("Vérification des voisins des meilleures…")
+        val top = notes.filter { it.second.isFinite() }.sortedByDescending { it.second }.take(10)
+        require(top.isNotEmpty()) { "Aucune règle n'a fait assez d'achats pour être jugée" }
+        val stables = top.map { (r, o) ->
+            val vs = voisins(r).map { objectif(it.second) }.filter { it.isFinite() }
+            val moyVoisins = if (vs.isEmpty()) o else vs.average()
+            Triple(r, o, 0.5 * o + 0.5 * moyVoisins)
+        }.sortedByDescending { it.third }
+        val gagnante = stables.first()
+        progression("Verdict sur la période jamais vue…")
+        val rapport = analyser(donnees, intervalle, unite, gagnante.first, progression = progression)
+        Recherche(candidats.size, gagnante.first, gagnante.second, tCoupure, stables.take(3).map { it.first to it.second }, rapport)
     }
 
     // ───── Portefeuille : toutes les cryptos à parts égales, sur la période commune ─────
